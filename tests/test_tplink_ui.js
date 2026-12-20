@@ -11,7 +11,7 @@ function E(tag, attrs, children) {
 }
 const options = {};
 const section = { taboption(tab, type, key) {
-    const field = { value: '', default: '', depends() {},
+    const field = { value: '', default: '', deps: [], depends(k, v) { const d = {}; d[k] = v; this.deps.push(d); },
         formvalue() { return this.value; }, cfgvalue() { return ''; },
         getUIElement() { return { setValue: value => { this.value = value; } }; } };
     options[key] = field; return field;
@@ -22,10 +22,23 @@ const config = fs.readFileSync(path.join(root, 'htdocs/luci-static/resources/vie
 const block = config.slice(config.indexOf('var configView ='), config.indexOf("o = s.taboption('basic', form.Flag, 'prefer_client_page'"));
 let applied = 0;
 const helpFunction = config.slice(config.indexOf('function formatHelp('), config.indexOf('return view.extend({'));
-new Function('s','form','m','ui','E', helpFunction + block).call({handleSaveApply() { applied++; return Promise.resolve(); }},section, {Flag:0,Value:1}, {checkDepends() {}}, ui, E);
+const runBlock = data => new Function('s','form','m','ui','E','data', helpFunction + block)
+    .call({handleSaveApply() { applied++; return Promise.resolve(); }}, section, {Flag:0,Value:1,DummyValue:2}, {checkDepends() {}}, ui, E, data);
+// Simulate LuCI checkDepends: a field is visible iff some deps entry fully matches current values.
+const visible = (field, values) => field.deps.some(d => Object.entries(d).every(([k, v]) => values[k] === v));
+const credKeys = ['tplink_host','tplink_ssh_username','tplink_ssh_password','tplink_ssh_legacy','tplink_ssh_port','tplink_ssh_key'];
+runBlock([null, {state:'connected', logs_ok:true, online:29}]);
+for (const k of credKeys) assert.equal(visible(options[k], {tplink_enable:'1'}), false, k + ' must hide when connected');
+runBlock([null, {state:'waiting'}]);
+for (const k of credKeys) assert.equal(visible(options[k], {tplink_enable:'1'}), true, k + ' must show when not connected');
+for (const k of credKeys) assert.equal(visible(options[k], {tplink_enable:'0'}), false, k + ' must hide when disabled');
 const flag = options.tplink_enable;
 assert.equal(flag.default, '0');
-assert.equal(options.tplink_password.password, true);
+assert.equal(options.tplink_username, undefined);
+assert.equal(options.tplink_password, undefined);
+assert.equal(options.tplink_ssh_enable, undefined);
+assert.equal(options.tplink_ssh_password.password, true);
+assert.equal(options.tplink_ssh_legacy.default, '1');
 flag.onchange(null, 'config', '0');
 assert.equal(modal, undefined);
 flag.onchange(null, 'config', '1');
@@ -39,7 +52,7 @@ inputs[0].value = '192.168.0.1'; inputs[1].value = 'admin'; inputs[2].value = "a
 buttons[2].attrs.click();
 assert.equal(closed, 1);
 assert.equal(applied, 1);
-assert.equal(options.tplink_password.value, inputs[2].value);
+assert.equal(options.tplink_ssh_password.value, inputs[2].value);
 flag.value = '1';
 flag.onchange(null, 'config', '1');
 modal[5].children[0].attrs.click();

@@ -1,5 +1,5 @@
 #!/usr/bin/lua
--- Credentials, cookies and stok remain outside the LuCI-readable cache.
+-- SSH credentials remain outside the LuCI-readable cache. Web management interface is not used.
 package.path = '/usr/share/wechatpush/?.lua;' .. package.path
 local api = require 'tplink_api'
 local json = require 'luci.jsonc'
@@ -28,16 +28,19 @@ if type(old) == 'table' and type(old.updated_at) == 'number' and
     (old.state ~= 'connected' or old.offline_24h ~= nil and old.wireless ~= nil) then return end
 
 local host = uci:get('wechatpush', 'config', 'tplink_host') or '192.168.0.1'
-local username = uci:get('wechatpush', 'config', 'tplink_username') or ''
-local password = uci:get('wechatpush', 'config', 'tplink_password') or ''
+-- SSH is the only transport. Legacy tplink_username/tplink_password (web
+-- management account) and tplink_ssh_enable are ignored if still present.
+local username = uci:get('wechatpush', 'config', 'tplink_ssh_username') or 'root'
+local password = uci:get('wechatpush', 'config', 'tplink_ssh_password') or ''
 local valid = host:match('^%d+%.%d+%.%d+%.%d+$')
 for part in host:gmatch('%d+') do if tonumber(part) > 255 then valid = false end end
-if not valid or username == '' or password == '' then
+local ssh_key = uci:get('wechatpush', 'config', 'tplink_ssh_key') or ''
+if not valid or username == '' or (password == '' and ssh_key == '') then
     publish({state='configuration_error', wireless=type(old)=='table' and old.wireless or nil, clients={}})
     return
 end
 
--- Multiple existing scan/push workers may run concurrently. Never overlap logins.
+-- Multiple existing scan/push workers may run concurrently. Never overlap polls.
 local lock = '/tmp/wechatpush-tplink-poll.lock'
 if not fs.mkdir(lock, '700') then
     local stat = fs.stat(lock)
@@ -52,37 +55,70 @@ if not fs.mkdir(private, '700') then
     fs.rmdir(lock)
     return
 end
-local observed_at
-local function request(path, body)
-    -- luci.jsonc's null representation varies; only logout needs JSON null.
-    local payload = body.system and body.system.logout ~= nil and '{"method":"do","system":{"logout":null}}' or json.stringify(body)
-    assert(fs.writefile(private .. '/request', payload))
-    local command = 'curl --silent --fail --noproxy ' .. quote('*') ..
-        ' --connect-timeout 2 --max-time 4 --cookie ' .. quote(private .. '/cookies') ..
-        ' --cookie-jar ' .. quote(private .. '/cookies') ..
-        ' --header ' .. quote('Content-Type: application/json') ..
-        ' --header ' .. quote('Referer: http://' .. host .. '/') ..
-        ' --data-binary ' .. quote('@' .. private .. '/request') ..
-        ' --output ' .. quote(private .. '/response') .. ' ' .. quote('http://' .. host .. path) .. ' 2>/dev/null'
-    fs.unlink(private .. '/response')
-    local status = os.execute(command)
-    if status ~= 0 then error('request_failed', 0) end
-    local result = json.parse(fs.readfile(private .. '/response') or '')
-    if type(result) ~= 'table' then error('invalid_response', 0) end
-    if body.host_management then observed_at = os.time() end
-    return result
+
+-- SSH only: read CAPWAP/uac state files directly, no web session used.
+-- TP dropbear is 2011.54 (group14-sha1/ssh-rsa/hmac-sha1 only), so this
+-- needs OpenSSH client; ER2 dbclient 2026.x has no matching kex.
+local port = tonumber(uci:get('wechatpush', 'config', 'tplink_ssh_port') or '33400') or 33400
+local function fail(state)
+    publish({state=state, wireless=type(old)=='table' and old.wireless or nil,
+        clients=type(old)=='table' and old.clients or {},
+        offline_since=type(old)=='table' and old.offline_since or {},
+        station_events=type(old)=='table' and old.station_events or {},
+        log_checked_at=type(old)=='table' and old.log_checked_at or nil})
+    fs.rmdir(private); fs.rmdir(lock)
 end
-local ok, result = pcall(api.collect, request, username, password, old, os.time())
-if ok then result.updated_at = observed_at end
-for _, file in ipairs({'request', 'response', 'cookies'}) do fs.unlink(private .. '/' .. file) end
+local ver = io.popen('ssh -V 2>&1'); local ver_text = ver and ver:read('*a') or ''; if ver then ver:close() end
+if not ver_text:find('OpenSSH', 1, true) then fail('invalid_response'); return end
+assert(fs.writefile(private .. '/askpass', '#!/bin/sh\nprintf %s "$TPLINK_SSH_PASSWORD"\n'))
+os.execute('chmod 700 ' .. quote(private .. '/askpass'))
+local auth = (ssh_key ~= '' and fs.stat(ssh_key)) and ('-i ' .. quote(ssh_key) .. ' -o IdentitiesOnly=yes') or
+    '-o PreferredAuthentications=password -o PubkeyAuthentication=no'
+local remote = 'echo __WSTA_BEGIN__; cat /tmp/wsta_get; echo __WLOG_BEGIN__; ' ..
+    'logger_read -m wstation 2>/dev/null | head -n 100; echo __WEND__'
+-- TP dropbear exits without a tty: allocate one and feed the command
+-- after login. Markers delimit data from tty echo/banner noise.
+local command = 'TPLINK_SSH_PASSWORD=' .. quote(password) ..
+    ' SSH_ASKPASS=' .. quote(private .. '/askpass') .. ' SSH_ASKPASS_REQUIRE=force' ..
+    ' timeout 18 ssh -tt -p ' .. port ..
+    (uci:get('wechatpush', 'config', 'tplink_ssh_legacy') ~= '0' and
+        ' -oKexAlgorithms=diffie-hellman-group14-sha1 -oHostKeyAlgorithms=ssh-rsa -oMACs=hmac-sha1 -oCiphers=aes128-cbc' or '') ..
+    ' -oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null' ..
+    ' -oConnectTimeout=4 -oNumberOfPasswordPrompts=1 ' .. auth .. ' ' ..
+    quote(username .. '@' .. host) ..
+    ' > ' .. quote(private .. '/ssh_out') .. ' 2>/dev/null'
+-- Delay input so the remote shell is ready; use a feeder subshell.
+command = '(sleep 2; printf %s\\n ' .. quote(remote) .. '; sleep 10; echo exit) | ' .. command
+local status = os.execute(command)
+local out = fs.readfile(private .. '/ssh_out') or ''
+-- logger_read is slow; one retry if no log lines made it back.
+if not out:lower():find('wstation%[%d+%]') then
+    status = os.execute(command)
+    local retry = fs.readfile(private .. '/ssh_out') or ''
+    if retry:lower():find('wstation%[%d+%]') then out = retry end
+end
+fs.unlink(private .. '/ssh_out'); fs.unlink(private .. '/askpass')
+local wsta_text = out:match('__WSTA_BEGIN__%s*(%b{})%s*__WLOG_BEGIN__') or
+    out:match('__WSTA_BEGIN__%s*(%b[])%s*__WLOG_BEGIN__')
+if status ~= 0 and not wsta_text then fail('request_failed'); return end
+local wsta = wsta_text and json.parse(wsta_text)
+if type(wsta) ~= 'table' then fail('invalid_response'); return end
+local lines = {}
+for line in out:gmatch('[^\r\n]+') do
+    if line:lower():find('wstation', 1, true) and line:match('%d%d%d%d%-%d%d%-%d%d') then lines[#lines+1] = line end
+end
+local ok, result = pcall(api.collect_ssh, wsta, #lines > 0 and lines or nil, old, os.time())
 fs.rmdir(private)
 if not ok then
     local state = tostring(result)
-    if state ~= 'authentication_failed' and state ~= 'invalid_response' then state = 'request_failed' end
-    result = {state=state, wireless=type(old)=='table' and old.wireless or nil, clients=type(old)=='table' and old.clients or {},
+    if state ~= 'invalid_response' then state = 'request_failed' end
+    publish({state=state, wireless=type(old)=='table' and old.wireless or nil,
+        clients=type(old)=='table' and old.clients or {},
         offline_since=type(old)=='table' and old.offline_since or {},
         station_events=type(old)=='table' and old.station_events or {},
-        log_checked_at=type(old)=='table' and old.log_checked_at or nil}
+        log_checked_at=type(old)=='table' and old.log_checked_at or nil})
+else
+    result.updated_at = os.time()
+    publish(result)
 end
-publish(result)
 fs.rmdir(lock)

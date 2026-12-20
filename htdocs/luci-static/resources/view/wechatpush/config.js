@@ -413,31 +413,52 @@ return view.extend({
 		var configView = this;
 		var tplinkFlag = s.taboption('basic', form.Flag, 'tplink_enable', 'TP-LINK 路由器辅助检测');
 		tplinkFlag.default = '0';
-		tplinkFlag.description = formatHelp('无线设备由 TP-LINK 确认断开满 30 秒且未恢复后推送，不再等待原检测超时；有线设备保持原检测。连接异常或数据过期时暂缓无线离线判断。点击在线数量可查看客户端明细。');
+		tplinkFlag.description = formatHelp('SSH 读取 TP-LINK 无线客户端状态。无线设备断开满 30 秒未恢复即推送；需开启 TP-LINK 远程协助并安装 openssh-client。');
 		var tplinkStatus = s.taboption('basic', form.DummyValue, '_tplink_status', 'TP-LINK 连接状态');
 		tplinkStatus.depends('tplink_enable', '1');
 		tplinkStatus.renderWidget = function () {
 			return E('span', { 'id': 'tplink_connection_status' }, tplink.badge(data[1] || { state: 'waiting' }));
 		};
-		var tplinkHost = s.taboption('basic', form.Value, 'tplink_host', 'TP-LINK 管理地址');
+		var tplinkHost = s.taboption('basic', form.Value, 'tplink_host', 'TP-LINK SSH 地址');
 		tplinkHost.default = '192.168.0.1';
 		tplinkHost.datatype = 'ip4addr';
 		tplinkHost.rmempty = false;
 		tplinkHost.retain = true;
 		tplinkHost.depends('tplink_enable', '1');
-		var tplinkUser = s.taboption('basic', form.Value, 'tplink_username', 'TP-LINK 用户名');
-		tplinkUser.rmempty = false;
-		tplinkUser.retain = true;
-		tplinkUser.depends('tplink_enable', '1');
-		var tplinkPassword = s.taboption('basic', form.Value, 'tplink_password', 'TP-LINK 密码');
-		tplinkPassword.password = true;
-		tplinkPassword.rmempty = false;
-		tplinkPassword.retain = true;
-		tplinkPassword.depends('tplink_enable', '1');
+		var tplinkSshUser = s.taboption('basic', form.Value, 'tplink_ssh_username', 'SSH 用户名');
+		tplinkSshUser.default = 'root';
+		tplinkSshUser.retain = true;
+		tplinkSshUser.depends('tplink_enable', '1');
+		var tplinkSshPassword = s.taboption('basic', form.Value, 'tplink_ssh_password', 'SSH 密码');
+		tplinkSshPassword.password = true;
+		tplinkSshPassword.retain = true;
+		tplinkSshPassword.depends('tplink_enable', '1');
+		var tplinkSshLegacy = s.taboption('basic', form.Flag, 'tplink_ssh_legacy', '兼容老设备算法（TP-LINK 等老固件）');
+		tplinkSshLegacy.default = '1';
+		tplinkSshLegacy.retain = true;
+		tplinkSshLegacy.depends('tplink_enable', '1');
+		tplinkSshLegacy.description = formatHelp('勾选时使用 diffie-hellman-group14-sha1、ssh-rsa、hmac-sha1 老算法连接；设备支持现代算法时可取消勾选。');
+		var tplinkSshPort = s.taboption('basic', form.Value, 'tplink_ssh_port', 'SSH 端口');
+		tplinkSshPort.default = '33400';
+		tplinkSshPort.datatype = 'port';
+		tplinkSshPort.retain = true;
+		tplinkSshPort.depends('tplink_enable', '1');
+		var tplinkSshKey = s.taboption('basic', form.Value, 'tplink_ssh_key', 'SSH 私钥路径（可选）');
+		tplinkSshKey.retain = true;
+		tplinkSshKey.depends('tplink_enable', '1');
+		tplinkSshKey.description = formatHelp('留空用密码登录。填 RSA 私钥路径则免密，公钥需放入 TP-LINK 的 /etc/dropbear/authorized_keys 或 /root/.ssh/authorized_keys。');
+		// Connected: hide credential fields, show status only (as before).
+		// LuCI AbstractValue has no working .hidden for Value/Flag fields;
+		// hide via an unsatisfiable dependency instead (retain keeps values).
+		if (typeof data !== 'undefined' && data[1] && data[1].state === 'connected' && data[1].logs_ok !== false) {
+			[tplinkHost, tplinkSshUser, tplinkSshPassword, tplinkSshLegacy, tplinkSshPort, tplinkSshKey].forEach(function (field) {
+				field.deps = [{ tplink_enable: '__tplink_connected__' }];
+			});
+		}
 		tplinkFlag.onchange = function (event, sectionId, value) {
 			if (value !== '1' && value !== true) return;
-			var fields = [tplinkHost, tplinkUser, tplinkPassword];
-			var labels = ['管理地址（IPv4）', '用户名', '密码'];
+			var fields = [tplinkHost, tplinkSshUser, tplinkSshPassword];
+			var labels = ['SSH 地址（IPv4）', 'SSH 用户名', 'SSH 密码'];
 			var inputs = fields.map(function (field, index) {
 				return E('input', { 'class': 'cbi-input-text', 'type': index === 2 ? 'password' : 'text',
 					'autocomplete': 'off', 'value': field.formvalue(sectionId) || field.cfgvalue(sectionId) || field.default || '' });
@@ -446,7 +467,7 @@ return view.extend({
 			ui.showModal('TP-LINK 辅助检测', fields.map(function (field, index) {
 				return E('p', [E('label', labels[index]), E('br'), inputs[index]]);
 			}).concat([
-				E('p', '使用本地管理账号。点击“保存并应用”后开始检测，通常在 10 秒内显示连接状态。本功能可能使浏览器中的路由器管理会话退出。'), error,
+				E('p', '使用 SSH 账号（TP-LINK 需开启远程协助）。点击“保存并应用”后开始检测，通常在 10 秒内显示连接状态。不占用网页管理会话。'), error,
 				E('div', { 'class': 'right' }, [
 					E('button', { 'class': 'btn', 'click': function () {
 						tplinkFlag.getUIElement(sectionId).setValue('0');

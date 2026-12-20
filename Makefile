@@ -2,12 +2,13 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-wechatpush
 PKG_VERSION:=3.6.20
-PKG_RELEASE:=14
+PKG_RELEASE:=15
 
 PKG_MAINTAINER:=tty228 <tty228@yeah.net>
 PKG_CONFIG_DEPENDS:= \
         CONFIG_PACKAGE_$(PKG_NAME)_Enable_Local_Disk_Information_Detection \
-        CONFIG_PACKAGE_$(PKG_NAME)_Enable_Host_Information_Detection
+        CONFIG_PACKAGE_$(PKG_NAME)_Enable_Host_Information_Detection \
+        CONFIG_PACKAGE_$(PKG_NAME)_Enable_TPLink_SSH_Transport
 
 LUCI_TITLE:=LuCI support for wechatpush
 LUCI_PKGARCH:=all
@@ -16,7 +17,8 @@ LUCI_DEPENDS:=+iputils-arping +curl +jq +bash +lua +luci-lua-runtime \
         +PACKAGE_$(PKG_NAME)_Enable_Local_Disk_Information_Detection:smartmontools \
         +PACKAGE_$(PKG_NAME)_Enable_Local_Disk_Information_Detection:smartmontools-drivedb \
         +PACKAGE_$(PKG_NAME)_Enable_Host_Information_Detection:openssh-client \
-        +PACKAGE_$(PKG_NAME)_Enable_Host_Information_Detection:openssh-keygen
+        +PACKAGE_$(PKG_NAME)_Enable_Host_Information_Detection:openssh-keygen \
+        +PACKAGE_$(PKG_NAME)_Enable_TPLink_SSH_Transport:openssh-client
 
 define Package/$(PKG_NAME)/config
 config PACKAGE_$(PKG_NAME)_Local_Disk_Information_Detection
@@ -34,6 +36,16 @@ config PACKAGE_$(PKG_NAME)_Host_Information_Detection
                 When using a virtual machine and requiring information about the host machine's temperature and disk details, you need to install openssh-client and openssh-keygen for SSH connections.
         select PACKAGE_openssh-client
         select PACKAGE_openssh-keygen
+        depends on PACKAGE_$(PKG_NAME)
+        default n
+config PACKAGE_$(PKG_NAME)_TPLink_SSH_Transport
+        bool "TP-LINK SSH Transport"
+        help
+                Read TP-LINK wireless client state over SSH instead of the web
+                management API, so polling does not take over the web session.
+                Requires the TP-LINK remote-assist SSH service and OpenSSH
+                client (legacy algorithms); Dropbear client cannot connect.
+        select PACKAGE_openssh-client
         depends on PACKAGE_$(PKG_NAME)
         default n
 endef

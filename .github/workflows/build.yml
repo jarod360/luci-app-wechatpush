@@ -312,7 +312,7 @@ jobs:
     name: Build IPK (v23.05)
     timeout-minutes: 25
     needs: validate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       OPENWRT_VERSION: 'v23.05.3'
     strategy:
@@ -330,7 +330,7 @@ jobs:
         timeout-minutes: 5
         run: |
           timeout 120s sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update || echo "Some package indexes unavailable; using existing indexes"
-          timeout 150s sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install --no-install-recommends -y build-essential rsync unzip zstd lua5.1 python3
+          timeout 150s sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install --no-install-recommends -y build-essential rsync unzip zstd lua5.1 python3 libncurses-dev coreutils
 
       - name: Cache OpenWrt SDK
         id: cache-sdk
@@ -395,7 +395,7 @@ jobs:
             echo "CONFIG_PACKAGE_luci-i18n-${translation_pkg}-zh-cn=m"
             echo "CONFIG_LUCI_LANG_zh_Hans=y"
           } > .config
-          make defconfig
+          make defconfig FORCE=1
 
       - name: Compile the package
         working-directory: ${{ env.SDK_DIR }}
