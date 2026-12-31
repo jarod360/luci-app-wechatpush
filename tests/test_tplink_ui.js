@@ -83,6 +83,10 @@ const helper = new Function('baseclass','fs','uci','L','E','ui','rpc', badgeSour
     const unsupported = helper.badge({state:'invalid_response'});
     assert.ok(unsupported.children.includes('不适配您的TP-LINK设备，请联系ChatGPT协助开发。'));
     assert.ok(unsupported.attrs.style.includes('color:orange'));
+    const missing = helper.badge({state:'missing_dependency', missing:'openssh-client'});
+    assert.equal(missing.children, '缺少依赖（请安装 openssh-client）');
+    assert.ok(!missing.children.includes('不适配'));
+    assert.ok(missing.attrs.style.includes('color:orange'));
     const waiting = helper.badge({state:'waiting'});
     assert.ok(waiting.children.includes('读取状态中'));
     assert.ok(!waiting.children.includes('离线'));

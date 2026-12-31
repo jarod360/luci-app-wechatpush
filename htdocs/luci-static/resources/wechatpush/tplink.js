@@ -91,10 +91,13 @@ return baseclass.extend({
 		var fresh = typeof data.updated_at === 'number' && Date.now() / 1000 >= data.updated_at && Date.now() / 1000 - data.updated_at <= 30;
 		var connected = data.state === 'connected' && fresh && data.logs_ok !== false;
 		var unsupported = data.state === 'invalid_response';
+		var missing = data.state === 'missing_dependency' ?
+			(typeof data.missing === 'string' && /^[a-z0-9][a-z0-9+._-]*$/i.test(data.missing) ? data.missing : '未知依赖') : '';
 		var waiting = data.state === 'waiting';
-		var text = waiting ? '读取状态中…' : connected ? '' : unsupported ? '不适配' : '离线';
-		var color = waiting ? '#777' : connected ? 'green' : unsupported ? 'orange' : 'red';
+		var text = waiting ? '读取状态中…' : connected ? '' : missing ? '缺少依赖' : unsupported ? '不适配' : '离线';
+		var color = waiting ? '#777' : connected ? 'green' : (missing || unsupported) ? 'orange' : 'red';
 		var detail = connected ? '无线客户端在线 ' + Number(data.online || 0) :
+			missing ? '（请安装 ' + missing + '）' :
 			unsupported ? ' 不适配您的TP-LINK设备，请联系ChatGPT协助开发。' :
 			data.state === 'authentication_failed' ? '（用户名或密码错误）' :
 			data.state === 'configuration_error' ? '（请填写管理地址、用户名和密码）' :

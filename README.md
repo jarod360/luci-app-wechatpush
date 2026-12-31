@@ -51,7 +51,7 @@
 
 可选接入 TP-LINK AC 路由器，SSH 读取无线客户端状态。无线设备断开满 30 秒未恢复即推送，减少漫游误报；有线设备保持原检测。点击在线数量可查看客户端明细。
 
-默认关闭，位于“基础设置 → QWRT 原生在线检测”下方。需在 TP-LINK 开启远程协助，并安装 openssh-client。勾选后填写 SSH 地址、用户名、密码（或 RSA 私钥路径），老固件勾选“兼容老设备算法”。连接成功后凭据字段自动隐藏。旧版网页账号配置已忽略，需改填 SSH 账号。
+默认关闭，位于“基础设置 → QWRT 原生在线检测”下方。需在 TP-LINK 开启远程协助；openssh-client 已作为软件包依赖，安装插件时自动带上。勾选后填写 SSH 地址、用户名、密码（或 RSA 私钥路径），老固件勾选“兼容老设备算法”。连接成功后凭据字段自动隐藏。旧版网页账号配置已忽略，需改填 SSH 账号。
 
 已实机验证 **TL-R5005P-AC 1.0 / 固件 1.0.4** 与 **QWRT 25.12.2**。详见 [TP-LINK 辅助检测说明](docs/tplink-assist.md)。
 
@@ -96,7 +96,7 @@
 使用本仓库 GitHub Actions 构建产物时，下载对应的软件包后安装，例如：
 
 ```sh
-opkg install ./luci-app-wechatpush_3.6.20-r16_all.ipk
+opkg install ./luci-app-wechatpush_3.6.20-r17_all.ipk
 ```
 
 从 r14 起，本仓库 CI 同时为 IPK 和 APK 写入独立修订号（如 `3.6.20-r14`），并在构建后核对 IPK 的真实版本和核心文件，避免旧版 LuCI SDK 忽略 `PKG_RELEASE` 导致同版本覆盖被跳过。升级时同时安装匹配的中文语言包。已有自定义配置、别名和图片路径继续保留。
@@ -104,7 +104,7 @@ opkg install ./luci-app-wechatpush_3.6.20-r16_all.ipk
 可选依赖：
 
 - **本地/远程磁盘信息**：`lsblk`、`smartmontools`、`smartmontools-drivedb`。
-- **远程主机信息**：`openssh-client`、`openssh-keygen`，并提前配置 SSH 密钥登录。
+- **远程主机信息**：`openssh-keygen`（`openssh-client` 已是插件依赖），并提前配置 SSH 密钥登录。
 - **邮件通知**：安装并配置 `msmtp`；也可在插件的邮件配置项中填写 SMTP 参数。
 
 本仓库当前 GitHub Actions 工作流分别使用 OpenWrt 23.05.3 SDK 构建 IPK、OpenWrt 25.12.0-rc1 SDK 构建 APK，构建目标为 x86/64。软件包本身为架构无关包，但上述 CI 产物不代表已提供 QWRT ipq53xx/aarch64 专用构建；其他目标平台请使用对应 SDK 自行编译。

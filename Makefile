@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-wechatpush
 PKG_VERSION:=3.6.20
-PKG_RELEASE:=16
+PKG_RELEASE:=17
 
 PKG_MAINTAINER:=tty228 <tty228@yeah.net>
 PKG_CONFIG_DEPENDS:= \
@@ -12,13 +12,11 @@ PKG_CONFIG_DEPENDS:= \
 
 LUCI_TITLE:=LuCI support for wechatpush
 LUCI_PKGARCH:=all
-LUCI_DEPENDS:=+iputils-arping +curl +jq +bash +lua +luci-lua-runtime \
+LUCI_DEPENDS:=+iputils-arping +curl +jq +bash +lua +luci-lua-runtime +openssh-client \
         +PACKAGE_$(PKG_NAME)_Enable_Local_Disk_Information_Detection:lsblk \
         +PACKAGE_$(PKG_NAME)_Enable_Local_Disk_Information_Detection:smartmontools \
         +PACKAGE_$(PKG_NAME)_Enable_Local_Disk_Information_Detection:smartmontools-drivedb \
-        +PACKAGE_$(PKG_NAME)_Enable_Host_Information_Detection:openssh-client \
-        +PACKAGE_$(PKG_NAME)_Enable_Host_Information_Detection:openssh-keygen \
-        +PACKAGE_$(PKG_NAME)_Enable_TPLink_SSH_Transport:openssh-client
+        +PACKAGE_$(PKG_NAME)_Enable_Host_Information_Detection:openssh-keygen
 
 define Package/$(PKG_NAME)/config
 config PACKAGE_$(PKG_NAME)_Local_Disk_Information_Detection

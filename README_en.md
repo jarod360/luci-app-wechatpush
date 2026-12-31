@@ -51,7 +51,7 @@ Both QWRT options are independent and disabled by default. Do not enable them on
 
 Optional TP-LINK AC router integration over SSH. A wireless client disconnected for 30 seconds without returning is reported promptly, reducing roaming false alarms; wired clients keep the original detection. Click the online count for client details.
 
-Disabled by default, under Basic Settings below QWRT native online detection. Requires TP-LINK remote assistance enabled and openssh-client installed. Enter the SSH address, username and password (or RSA key path); tick legacy-algorithm compatibility for old firmware. Credential fields hide automatically once connected. Old web-account settings are ignored; enter SSH credentials instead.
+Disabled by default, under Basic Settings below QWRT native online detection. Requires TP-LINK remote assistance enabled; openssh-client is a package dependency and is installed with the plugin. Enter the SSH address, username and password (or RSA key path); tick legacy-algorithm compatibility for old firmware. Credential fields hide automatically once connected. Old web-account settings are ignored; enter SSH credentials instead.
 
 Tested on **TL-R5005P-AC 1.0, firmware 1.0.4**, with **QWRT 25.12.2**. See [adapter details](docs/tplink-assist.md).
 
@@ -89,7 +89,7 @@ The package architecture is `all`. OpenWrt's package manager resolves the requir
 To install a package built by this repository's GitHub Actions, download the matching artifact and run, for example:
 
 ```sh
-opkg install ./luci-app-wechatpush_3.6.20-r16_all.ipk
+opkg install ./luci-app-wechatpush_3.6.20-r17_all.ipk
 ```
 
 Starting with r14, CI includes the revision in both IPK and APK package versions (for example `3.6.20-r14`) and verifies the actual IPK metadata and core assets. This prevents older LuCI SDKs from silently ignoring PKG_RELEASE and skipping an apparent same-version upgrade. Install the matching language package; custom configuration, aliases and image paths are preserved.
@@ -97,7 +97,7 @@ Starting with r14, CI includes the revision in both IPK and APK package versions
 Optional dependencies:
 
 - **Local/remote disk information**: `lsblk`, `smartmontools`, and `smartmontools-drivedb`.
-- **Remote host information**: `openssh-client` and `openssh-keygen`; configure SSH key-based login first.
+- **Remote host information**: `openssh-keygen` (`openssh-client` is already a plugin dependency); configure SSH key-based login first.
 - **Email notifications**: Install and configure `msmtp`, or enter SMTP settings in the plugin's mail configuration.
 
 The current GitHub Actions workflow builds an IPK with the OpenWrt 23.05.3 SDK and an APK with the OpenWrt 25.12.0-rc1 SDK. Both CI jobs target x86/64. Although the package itself is architecture-independent, these CI artifacts are not dedicated QWRT ipq53xx/aarch64 builds; use the appropriate SDK to build for other targets.

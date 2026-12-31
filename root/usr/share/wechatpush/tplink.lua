@@ -60,8 +60,8 @@ end
 -- TP dropbear is 2011.54 (group14-sha1/ssh-rsa/hmac-sha1 only), so this
 -- needs OpenSSH client; ER2 dbclient 2026.x has no matching kex.
 local port = tonumber(uci:get('wechatpush', 'config', 'tplink_ssh_port') or '33400') or 33400
-local function fail(state)
-    publish({state=state, wireless=type(old)=='table' and old.wireless or nil,
+local function fail(state, missing)
+    publish({state=state, missing=missing, wireless=type(old)=='table' and old.wireless or nil,
         clients=type(old)=='table' and old.clients or {},
         offline_since=type(old)=='table' and old.offline_since or {},
         station_events=type(old)=='table' and old.station_events or {}, absent_since=type(old)=='table' and old.absent_since or {}, seen_at=type(old)=='table' and old.seen_at or {}, last_connected_at=type(old)=='table' and (old.last_connected_at or (old.state=='connected' and old.updated_at)) or nil,
@@ -69,7 +69,7 @@ local function fail(state)
     fs.rmdir(private); fs.rmdir(lock)
 end
 local ver = io.popen('ssh -V 2>&1'); local ver_text = ver and ver:read('*a') or ''; if ver then ver:close() end
-if not ver_text:find('OpenSSH', 1, true) then fail('invalid_response'); return end
+if not ver_text:find('OpenSSH', 1, true) then fail('missing_dependency', 'openssh-client'); return end
 assert(fs.writefile(private .. '/askpass', '#!/bin/sh\nprintf %s "$TPLINK_SSH_PASSWORD"\n'))
 os.execute('chmod 700 ' .. quote(private .. '/askpass'))
 local auth = (ssh_key ~= '' and fs.stat(ssh_key)) and ('-i ' .. quote(ssh_key) .. ' -o IdentitiesOnly=yes') or
