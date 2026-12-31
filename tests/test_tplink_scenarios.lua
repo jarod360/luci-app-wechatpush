@@ -50,10 +50,13 @@ c = {state='connected', updated_at=now-100, wireless={[M]=true}, clients={[M]='o
 assert(api.state(c, M, now) == 'unknown')
 c.updated_at, c.last_connected_at = now-400, now-400
 assert(api.state(c, M, now) == 'absent_stale')
--- 13. Mass vanishing (>=4 and >=half): no instant absent
+-- 13. Mass vanishing (>=4 and >=half): collection glitch -> held
+--     'unknown' (tplink_hold_offline), not absent_stale native probing
 local prev6 = {updated_at=now-7, wireless={}, clients={}, seen_at={}}
 for i=1,6 do local m=string.format('aa:bb:cc:dd:ee:%02x',i); prev6.wireless[m]=true; prev6.clients[m]='online'; prev6.seen_at[m]=now-7 end
-assert(api.state(collect({}, {}, prev6), 'aa:bb:cc:dd:ee:01', now) == 'absent_stale')
+local dmass = collect({}, {}, prev6)
+assert(api.state(dmass, 'aa:bb:cc:dd:ee:01', now) == 'unknown')
+assert(dmass.clients['aa:bb:cc:dd:ee:01'] == 'unknown' and dmass.absent_since['aa:bb:cc:dd:ee:01'] == nil)
 -- 14. Mass vanishing with disconnect events -> offline still instant
 local lines = {}
 for i=1,6 do lines[#lines+1] = line(string.format('aa:bb:cc:dd:ee:%02x',i), '002', now-30) end
@@ -99,4 +102,37 @@ assert(api.state(p3, M, now+300) == 'online' and p3.absent_since[M] == nil)
 -- 23. Roam captured as disconnect on one AP + online on the other,
 --     station present throughout -> online (no false offline)
 assert(api.state(collect({{mac=M}}, {line(M,'002',now-20), line(M,'006',now-15)}, prev_online), M, now) == 'online')
-print('PASS: 23 TP-LINK presence scenarios')
+-- 24. Fresh wsta row with connect timestamp newer than the disconnect
+--     event -> reconnected (online); without it, a disconnect older than
+--     600s cannot override the present row.
+local disc30 = line(M, '002', now-30)
+local function wrow(t)
+    return {{mac=M, connect_date=os.date('%Y-%m-%d', t), connect_time=os.date('%H:%M:%S', t)}}
+end
+assert(api.state(collect(wrow(now-10), {disc30}, prev_online), M, now) == 'online')
+assert(api.state(collect(wrow(now-40), {disc30}, prev_online), M, now) == 'offline')
+local disc700 = line(M, '002', now-700)
+assert(api.state(collect({{mac=M}}, {disc700}, prev_online), M, now) == 'online')
+assert(api.state(collect({}, {disc700}, prev_online), M, now) == 'offline')
+-- 25. Grace window (ready): pending inside 45s, offline at/after 45s,
+--     grace 0 instant; future offline timestamp is not pending.
+local dg = collect({}, {line(M, '002', now-10)}, prev_online)
+assert(api.ready(dg, M, now, 45) == 'pending')
+assert(api.ready(dg, M, now, nil) == 'pending')
+assert(api.ready(dg, M, now, 10) == 'offline')
+assert(api.ready(dg, M, now, 0) == 'offline')
+dg.updated_at = now+35
+assert(api.ready(dg, M, now+35, 45) == 'offline')
+assert(api.ready(dg, M, now+35, 0) == 'offline')
+-- 26. Stale offline event does not renew seen_at; online event does
+local prev_seen = {updated_at=now-7, wireless={[M]=true}, clients={}, seen_at={[M]=now-3600}}
+assert(collect({}, {line(M,'002',now-30)}, prev_seen).seen_at[M] == now-3600)
+assert(collect({}, {line(M,'001',now-30)}, prev_seen).seen_at[M] == now)
+-- 27. Small future clock skew (<=30s) accepted; larger rejected
+local dskew = collect({}, {line(M,'001',now+20)}, prev_online)
+assert(dskew.station_events[M] and dskew.station_events[M].state == 'online' and dskew.station_events[M].time == now+20)
+local _, evbig = api.parse_log_lines({line(M,'001',now+31)}, now, nil)
+assert(evbig[M] == nil)
+local _, carried = api.parse_log_lines({}, now+5, dskew)
+assert(carried[M] and carried[M].time == now+20)
+print('PASS: 27 TP-LINK presence scenarios')

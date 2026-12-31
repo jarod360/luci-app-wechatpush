@@ -6,11 +6,27 @@ local json = require 'luci.jsonc'
 local fs = require 'nixio.fs'
 local nixio = require 'nixio'
 local cache = '/tmp/wechatpush/tplink_status.json'
+local uci = require('luci.model.uci').cursor()
+local function offline_grace()
+    local raw = uci:get('wechatpush', 'config', 'tplink_offline_grace')
+    local value = tonumber(raw)
+    if value == nil or value ~= value then return 45 end
+    value = math.floor(value)
+    if value < 0 then return 0 end
+    -- Jarod's hard limit: the confirmation window stays under one minute.
+    if value > 60 then return 60 end
+    return value
+end
 if arg[1] == 'state' or arg[1] == 'ready' then
-    io.write((arg[1] == 'ready' and api.ready or api.state)(json.parse(fs.readfile(cache) or ''), arg[2], os.time()))
+    local data = json.parse(fs.readfile(cache) or '')
+    local now = os.time()
+    if arg[1] == 'ready' then
+        io.write(api.ready(data, arg[2], now, offline_grace()))
+    else
+        io.write(api.state(data, arg[2], now))
+    end
     return
 end
-local uci = require('luci.model.uci').cursor()
 local function quote(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 local function publish(data)
     data.updated_at = data.updated_at or os.time()
@@ -22,7 +38,9 @@ if uci:get('wechatpush', 'config', 'tplink_enable') ~= '1' then
     return
 end
 local old = json.parse(fs.readfile(cache) or '')
-local interval = type(old) == 'table' and old.state == 'authentication_failed' and 60 or 2
+-- 5s poll: still responsive inside the 45s grace window while easing
+-- load on TP's legacy dropbear 2011.54 (authentication failures stay slow).
+local interval = type(old) == 'table' and old.state == 'authentication_failed' and 60 or 5
 if type(old) == 'table' and type(old.updated_at) == 'number' and
     os.time() >= old.updated_at and os.time() - old.updated_at < interval and
     (old.state ~= 'connected' or old.offline_24h ~= nil and old.wireless ~= nil) then return end
@@ -74,7 +92,17 @@ assert(fs.writefile(private .. '/askpass', '#!/bin/sh\nprintf %s "$TPLINK_SSH_PA
 os.execute('chmod 700 ' .. quote(private .. '/askpass'))
 local auth = (ssh_key ~= '' and fs.stat(ssh_key)) and ('-i ' .. quote(ssh_key) .. ' -o IdentitiesOnly=yes') or
     '-o PreferredAuthentications=password -o PubkeyAuthentication=no'
-local remote = 'echo __WSTA_BEGIN__; cat /tmp/wsta_get; echo __WLOG_BEGIN__; ' ..
+-- /tmp/wsta_get is rewritten only on demand and can be days stale, so
+-- refresh it from the CAPWAP station table before reading. The refresh
+-- runs in the background: jcsUI2uac can block for many seconds on the TP
+-- (verified on ER2/TP-LINK 2027-01-01, foreground refresh made every poll
+-- request_failed), so this poll reads the previous refresh and the next
+-- poll picks up the fresh table. Output is
+-- discarded before the marker (parsing stays clean); if the Lua API is
+-- missing on another firmware the command fails silently and the existing
+-- /tmp/wsta_get file is still read as a fallback.
+local refresh = '(lua -e ' .. quote('local j=require"luci.torchlight.uac.jcs"; local r,e=j.jcsUI2uac("wstation",j.JCS_OP_TYPE_GET,true,{ap_role={"normal","cap_all","re_all"},start=0,size=999,group_id=0}); print(r and r.file_name, r and r.total_num, e)') .. ' >/dev/null 2>&1 &)'
+local remote = refresh .. '; echo __WSTA_BEGIN__; cat /tmp/wsta_get; echo __WLOG_BEGIN__; ' ..
     'logger_read -m wstation 2>/dev/null | head -n 300; echo __WEND__; exit'
 -- TP dropbear exits without a tty: allocate one and feed the command
 -- after login. Markers delimit data from tty echo/banner noise.

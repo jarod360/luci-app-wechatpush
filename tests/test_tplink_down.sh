@@ -2,8 +2,8 @@
 # Deterministic fixtures; never source or modify the installed daemon/configuration.
 source_file="${1:-root/usr/share/wechatpush/wechatpush}"
 testdir=$(mktemp -d) || exit 1
-trap 'rm -f "$testdir/devices.json" "$testdir/devices.tmp" "$testdir/functions.sh"; rmdir "$testdir"' EXIT
-sed -n '/^tplink_neigh_reachable() {/,/^}/p; /^tplink_reachable() {/,/^}/p; /^tplink_hold_offline() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
+trap 'rm -rf "$testdir"' EXIT
+sed -n '/^tplink_neigh_reachable() {/,/^}/p; /^tplink_conntrack_active() {/,/^}/p; /^tplink_reachable() {/,/^}/p; /^tplink_hold_offline() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
 . "$testdir/functions.sh"
 set -- "$testdir"
 lua() { :; }
@@ -18,19 +18,39 @@ getname() { echo 'fixture'; }
 getinterface() { echo 'br-lan'; }
 silent_run() { :; }
 tplink_mac_state() { printf '%s' "$test_tplink"; }
-# Real tplink_reachable: REACHABLE neighbour with matching MAC is proof;
-# otherwise one ping decides.
+# Real tplink_reachable: REACHABLE/DELAY neighbour with matching MAC is
+# proof, then passive conntrack, otherwise two 1-second pings decide.
 ip() { printf '%s' "$test_neigh"; }
-ping() { return "$test_ping"; }
+ping() { printf '%s' "$*" > "$testdir/ping_args"; return "$test_ping"; }
 test_neigh='192.0.2.1 dev br-lan lladdr AA:BB:CC:DD:EE:FF REACHABLE'; test_ping=1
 tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff || { echo 'FAIL reachable neighbour veto'; exit 1; }
+test_neigh='192.0.2.1 dev br-lan lladdr aa:bb:cc:dd:ee:ff DELAY'
+tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff || { echo 'FAIL delay neighbour veto'; exit 1; }
 test_neigh='192.0.2.1 dev br-lan lladdr 11:22:33:44:55:66 REACHABLE'
 tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff && { echo 'FAIL wrong-MAC neighbour veto'; exit 1; }
+# Conntrack fixture: src/dst match with ESTABLISHED/ASSURED proves presence
+# without ping; prefix or non-established entries do not.
+ctfile="$testdir/nf_conntrack"
+printf '%s\n' 'ipv4 2 tcp 6 431999 ESTABLISHED src=192.0.2.1 dst=192.0.2.2 sport=1 dport=2 src=192.0.2.2 dst=192.0.2.1 sport=2 dport=1 [ASSURED] mark=0 use=1' > "$ctfile"
+tplink_conntrack_path="$ctfile" tplink_conntrack_active 192.0.2.1 || { echo 'FAIL conntrack src/dst match'; exit 1; }
+tplink_conntrack_path="$ctfile" tplink_conntrack_active 192.0.2.12 && { echo 'FAIL conntrack prefix mismatch'; exit 1; }
+printf '%s\n' 'ipv4 2 tcp 6 10 SYN_SENT src=192.0.2.5 dst=192.0.2.9 sport=1 dport=2' > "$ctfile"
+tplink_conntrack_path="$ctfile" tplink_conntrack_active 192.0.2.5 && { echo 'FAIL conntrack non-established counted'; exit 1; }
+printf '%s\n' 'ipv4 2 tcp 6 431999 ESTABLISHED src=192.0.2.1 dst=192.0.2.2 sport=1 dport=2' > "$ctfile"
+test_neigh='192.0.2.1 dev br-lan FAILED'; test_ping=1
+rm -f "$testdir/ping_args"
+tplink_conntrack_path="$ctfile" tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff || { echo 'FAIL conntrack veto'; exit 1; }
+[ ! -f "$testdir/ping_args" ] || { echo 'FAIL ping used despite conntrack proof'; exit 1; }
+unset tplink_conntrack_path
+# Matching neighbour without a usable state, conntrack missing: ping fallback
+# uses two probes to tolerate Wi-Fi DTIM sleep jitter.
 test_neigh='192.0.2.1 dev br-lan FAILED'; test_ping=0
+rm -f "$testdir/ping_args"
 tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff || { echo 'FAIL ping veto'; exit 1; }
+[ "$(cat "$testdir/ping_args")" = '-c 2 -W 1 192.0.2.1' ] || { echo 'FAIL ping arguments'; exit 1; }
 test_ping=1
 tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff && { echo 'FAIL dead device veto'; exit 1; }
-echo 'PASS: reachability veto (neighbour MAC match / ping)'
+echo 'PASS: reachability veto (REACHABLE/DELAY neighbour / conntrack / 2-probe ping)'
 tplink_reachable() { [ "$test_reachable" = 1 ]; }
 down_timeout=0
 timeout_retry_count=1
@@ -110,7 +130,7 @@ echo 'PASS: recovered wireless client is cancelled before notification content'
 sed -n '/^up() {/,/^}/p' "$source_file" >> "$testdir/functions.sh"
 . "$testdir/functions.sh"
 tplink_reachable() { [ "$test_reachable" = 1 ]; }
-getping() { echo 'FAIL: local probe used for TP-LINK offline/pending' >&2; exit 1; }
+getping() { echo 'FAIL: local probe used for unreachable TP-LINK offline/pending' >&2; exit 1; }
 test_reachable=0
 for test_tplink in offline pending; do
     reset_device
@@ -118,24 +138,23 @@ for test_tplink in offline pending; do
     up 192.0.2.1
     expect_state offline
 done
-test_tplink=pending; test_reachable=1
-reset_device
-jq '.devices[0].status="offline"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
-up 192.0.2.1
-expect_state offline
-echo 'PASS: unreachable/pending TP-LINK client cannot resurrect in up()'
-# offline + reachable: up() proceeds to the native probe (getping stubbed
-# to report online); device returns to online list.
+echo 'PASS: unreachable TP-LINK offline/pending client cannot resurrect in up()'
+# offline or pending + reachable: up() proceeds to the native probe
+# (getping stubbed to report online); device returns to online list.
+# pending must not block a device that demonstrably answers.
 getping() { return 0; }
 check_http_access() { echo ''; }
 blackwhitelist() { return 1; }
 notification_online=''
-test_tplink=offline; test_reachable=1; up_timeout=0
-reset_device
-jq '.devices[0].status="offline"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
-up 192.0.2.1
-expect_state online
-echo 'PASS: reachable TP-LINK-offline client can come back online in up()'
+up_timeout=0
+test_reachable=1
+for test_tplink in offline pending; do
+    reset_device
+    jq '.devices[0].status="offline"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+    up 192.0.2.1
+    expect_state online
+done
+echo 'PASS: reachable TP-LINK offline/pending client can come back online in up()'
 # down_send cancels when the device answers again before notification.
 test_tplink=offline; test_reachable=1; notification_offline=1
 reset_device
@@ -168,3 +187,19 @@ up 192.0.2.1
 expect_state online
 [ -z "$content" ] || exit 1
 echo 'PASS: return from absent generates no connection push'
+
+# down_send queries tplink_mac_state once for the hold check and once in
+# the reachability case (cached), not twice in the case block.
+state_calls_file="$testdir/state_calls"
+tplink_mac_state() { echo x >> "$state_calls_file"; printf '%s' "$test_tplink"; }
+tplink_reachable() { [ "$test_reachable" = 1 ]; }
+test_tplink=offline; test_reachable=1; notification_offline=1
+reset_device
+jq '.devices[0].status="offline"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+content=''
+rm -f "$state_calls_file"
+down_send
+expect_state online
+state_calls=$(wc -l < "$state_calls_file")
+[ "$state_calls" -eq 2 ] || { echo "FAIL down_send tplink_mac_state calls=$state_calls"; exit 1; }
+echo 'PASS: down_send caches TP state per offline device'

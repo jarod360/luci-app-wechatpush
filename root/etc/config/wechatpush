@@ -6,6 +6,7 @@ config wechatpush "config"
 	option tplink_ssh_username 'root'
 	option tplink_ssh_legacy '1'
 	option tplink_ssh_port '33400'
+	option tplink_offline_grace '45'
 	option sleeptime '60'
 	option debuglevel '1'
 	option up_timeout '2'
