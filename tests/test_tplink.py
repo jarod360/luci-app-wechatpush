@@ -40,19 +40,21 @@ class TPLinkTests(unittest.TestCase):
             assert(d.online_clients[1].ap=='AP-A' and d.online_clients[1].name=='phone')
         """)
 
-    def test_disconnect_window_requires_new_valid_observation(self):
+    def test_disconnect_and_vanish_are_instant_offline(self):
         self.lua.execute("""
             local m='aa:bb:cc:dd:ee:ff'
             local c={state='connected',updated_at=129,wireless={[m]=true},clients={[m]='offline'},offline_since={[m]=100}}
-            assert(api.ready(c,m,129)=='pending')
-            assert(api.ready(c,m,130)=='pending') -- observation predates deadline
-            c.updated_at=130
-            assert(api.ready(c,m,130)=='offline')
-            assert(api.ready(c,m,161)=='unknown')
+            assert(api.ready(c,m,129)=='offline') -- explicit disconnect, no 30s window
+            assert(api.ready(c,m,160)=='unknown') -- stale cache still conservative
             c.state='request_failed';assert(api.ready(c,m,130)=='unknown')
-            c.state='connected';c.clients[m]='online';assert(api.ready(c,m,130)=='online')
-            c.clients[m]=nil;assert(api.ready(c,m,130)=='unknown')
-            c.clients[m]='offline';c.offline_since={};assert(api.ready(c,m,130)=='pending')
+            c.state='connected';c.updated_at=130;c.clients[m]='online';assert(api.ready(c,m,130)=='online')
+            -- vanished since previous snapshot, no event: absent (caller never offlines)
+            c.clients[m]=nil;c.absent_since={[m]=128};assert(api.ready(c,m,130)=='absent')
+            -- long absent, no observed transition (wired printer): native probing
+            c.absent_since={};assert(api.ready(c,m,130)=='absent_stale')
+            c.absent_since={[m]=130-300};assert(api.ready(c,m,130)=='absent') -- no-event vanish never offlines
+            c.absent_since={[m]=130-90100};assert(api.ready(c,m,130)=='absent') -- no timeout, however long absent
+            c.clients[m]='offline';c.offline_since={};assert(api.ready(c,m,130)=='offline')
         """)
 
 
@@ -66,10 +68,10 @@ class TPLinkTests(unittest.TestCase):
                 if reverse then lines[1],lines[2]=lines[2],lines[1] end
                 local d=api.collect_ssh({},lines,nil,now);d.updated_at=now
                 assert(d.station_events[m].state=='online')
-                assert(api.ready(d,m,now)=='unknown')
+                assert(api.ready(d,m,now)=='absent_stale') -- no previous snapshot, no transition
             end
             local c={state='connected',updated_at=now,wireless={[m]=true},clients={[m]='offline'},logs_ok=false,offline_since={[m]=now-100}}
-            assert(api.ready(c,m,now)=='unknown')
+            assert(api.ready(c,m,now)=='offline') -- log failure does not suspend offline; shell veto covers wired
         """)
 
 
@@ -80,7 +82,7 @@ class TPLinkTests(unittest.TestCase):
             local previous={updated_at=now-10,clients={[m]='online'},wireless={[m]=true}}
             local lines={'<1>2026-10-22 18:40:00[WSTATION]STA(MAC 76-B6-E9-9F-86-25)断开连接。'}
             local d=api.collect_ssh({},lines,previous,now);d.updated_at=now
-            assert(api.ready(d,m,now)=='unknown')
+            assert(api.ready(d,m,now)=='offline') -- vanished + disconnect event, however old vs snapshot
         """)
 
 
@@ -100,7 +102,7 @@ class TPLinkTests(unittest.TestCase):
             assert(not pcall(api.collect_ssh, 'bad', {}, nil, 1000))
             local d = api.collect_ssh({}, nil, {wireless={['aa:bb:cc:dd:ee:ff']=true}}, 1000)
             d.updated_at = 1000
-            assert(api.state(d, 'aa:bb:cc:dd:ee:ff', 1000) == 'unknown')
+            assert(api.state(d, 'aa:bb:cc:dd:ee:ff', 1000) == 'absent_stale')
         """)
 
     def test_helper_lua51_syntax(self):
@@ -138,9 +140,11 @@ class TPLinkTests(unittest.TestCase):
                 local data = api.collect_ssh(wsta, lines, {wireless={['76:b6:e9:9f:86:25']=true}}, now)
                 data.updated_at=now
                 local state=api.state(data,'76:b6:e9:9f:86:25',now)
-                if mode=='disconnect' then assert(state=='offline' and data.offline_24h==1)
-                elseif mode=='present' then assert(state=='online')
-                else assert(state=='unknown') end
+                if mode=='disconnect' or mode=='present' then
+                    -- 'present': wsta still lists the station (stale CAPWAP
+                    -- row) but latest event is disconnect -> offline wins
+                    assert(state=='offline' and data.offline_24h==1)
+                else assert(state=='absent_stale') end -- no transition observed
             end
         """)
 
@@ -157,13 +161,35 @@ class TPLinkTests(unittest.TestCase):
             assert(api.state(d,'11:22:33:44:55:66',now)=='offline')
             assert(d.online_clients[1].ap=='客厅AP' and d.online_clients[1].name=='phone')
             assert(d.logs_ok==true)
-            -- no log lines: missing MAC must not be confirmed offline
+            -- no log lines: association table alone still shows the vanish
             local d2=api.collect_ssh(wsta,nil,prev,now); d2.updated_at=now
-            assert(d2.logs_ok==false and api.state(d2,'11:22:33:44:55:66',now)=='unknown')
+            assert(d2.logs_ok==false and api.state(d2,'11:22:33:44:55:66',now)=='absent')
             -- wrapped wsta table and alternate keys
             local d3=api.collect_ssh({clients={{MAC='AA-BB-CC-DD-EE-FF',ipaddr='192.0.2.5'}}},lines,nil,now)
             assert(d3.online==1)
         ''')
+
+
+    def test_vanish_transition_and_mass_absent_guard(self):
+        self.lua.execute("""
+            local prev={updated_at=900,wireless={},clients={}}
+            for i=1,6 do local m=string.format('aa:bb:cc:dd:ee:%02x',i); prev.wireless[m]=true; prev.clients[m]='online' end
+            -- one of six vanishes: absent (never offlined without disconnect event)
+            local wsta={}
+            for i=2,6 do wsta[#wsta+1]={mac=string.format('aa:bb:cc:dd:ee:%02x',i)} end
+            local d=api.collect_ssh(wsta,{},prev,1000); d.updated_at=1000
+            assert(api.state(d,'aa:bb:cc:dd:ee:01',1000)=='absent')
+            assert(api.state(d,'aa:bb:cc:dd:ee:02',1000)=='online')
+            -- all six vanish at once: collection glitch, no instant offline
+            local d2=api.collect_ssh({}, {}, prev, 1000); d2.updated_at=1000
+            assert(api.state(d2,'aa:bb:cc:dd:ee:01',1000)=='absent_stale')
+            -- absent_since carried while still absent, cleared on return
+            local d3=api.collect_ssh(wsta,{},d,1007); d3.updated_at=1007
+            assert(api.state(d3,'aa:bb:cc:dd:ee:01',1007)=='absent')
+            local back={} for i=1,6 do back[#back+1]={mac=string.format('aa:bb:cc:dd:ee:%02x',i)} end
+            local d4=api.collect_ssh(back,{},d3,1014); d4.updated_at=1014
+            assert(api.state(d4,'aa:bb:cc:dd:ee:01',1014)=='online' and d4.absent_since['aa:bb:cc:dd:ee:01']==nil)
+        """)
 
 
 if __name__ == '__main__':

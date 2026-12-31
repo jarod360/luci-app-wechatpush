@@ -23,6 +23,6 @@ while [ "$(uci -q get wechatpush.config.enable)" = 1 ] &&
       [ "$(uci -q get wechatpush.config.tplink_enable)" = 1 ]; do
     lua /usr/share/wechatpush/tplink.lua >/dev/null 2>&1 &
     child=$!; wait "$child"
-    sleep 10 &
+    sleep 1 &
     child=$!; wait "$child"
 done

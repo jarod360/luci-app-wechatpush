@@ -10,7 +10,7 @@
 
 **luci-app-wechatpush** 是一个 OpenWrt LuCI 网络监控与消息通知插件。本仓库是基于上游 [tty228/luci-app-wechatpush](https://github.com/tty228/luci-app-wechatpush) 持续维护的 fork，在保留原有通知和监控功能的基础上，进一步扩展了 QWRT 原生流量与在线检测、IP 归属地查询、设备事件合并推送及多项兼容性修复。
 
-当前软件包版本：**3.6.20-15**
+当前软件包版本：**3.6.20-16**
 
 ## 主要功能
 
@@ -96,7 +96,7 @@
 使用本仓库 GitHub Actions 构建产物时，下载对应的软件包后安装，例如：
 
 ```sh
-opkg install ./luci-app-wechatpush_3.6.20-r15_all.ipk
+opkg install ./luci-app-wechatpush_3.6.20-r16_all.ipk
 ```
 
 从 r14 起，本仓库 CI 同时为 IPK 和 APK 写入独立修订号（如 `3.6.20-r14`），并在构建后核对 IPK 的真实版本和核心文件，避免旧版 LuCI SDK 忽略 `PKG_RELEASE` 导致同版本覆盖被跳过。升级时同时安装匹配的中文语言包。已有自定义配置、别名和图片路径继续保留。

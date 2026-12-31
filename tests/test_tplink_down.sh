@@ -3,7 +3,7 @@
 source_file="${1:-root/usr/share/wechatpush/wechatpush}"
 testdir=$(mktemp -d) || exit 1
 trap 'rm -f "$testdir/devices.json" "$testdir/devices.tmp" "$testdir/functions.sh"; rmdir "$testdir"' EXIT
-sed -n '/^tplink_hold_offline() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
+sed -n '/^tplink_neigh_reachable() {/,/^}/p; /^tplink_reachable() {/,/^}/p; /^tplink_hold_offline() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
 . "$testdir/functions.sh"
 set -- "$testdir"
 lua() { :; }
@@ -18,6 +18,20 @@ getname() { echo 'fixture'; }
 getinterface() { echo 'br-lan'; }
 silent_run() { :; }
 tplink_mac_state() { printf '%s' "$test_tplink"; }
+# Real tplink_reachable: REACHABLE neighbour with matching MAC is proof;
+# otherwise one ping decides.
+ip() { printf '%s' "$test_neigh"; }
+ping() { return "$test_ping"; }
+test_neigh='192.0.2.1 dev br-lan lladdr AA:BB:CC:DD:EE:FF REACHABLE'; test_ping=1
+tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff || { echo 'FAIL reachable neighbour veto'; exit 1; }
+test_neigh='192.0.2.1 dev br-lan lladdr 11:22:33:44:55:66 REACHABLE'
+tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff && { echo 'FAIL wrong-MAC neighbour veto'; exit 1; }
+test_neigh='192.0.2.1 dev br-lan FAILED'; test_ping=0
+tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff || { echo 'FAIL ping veto'; exit 1; }
+test_ping=1
+tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff && { echo 'FAIL dead device veto'; exit 1; }
+echo 'PASS: reachability veto (neighbour MAC match / ping)'
+tplink_reachable() { [ "$test_reachable" = 1 ]; }
 down_timeout=0
 timeout_retry_count=1
 reset_device() { echo '{"devices":[{"ip":"192.0.2.1","mac":"aa:bb:cc:dd:ee:ff","name":"fixture","interface":"br-lan","status":"online"}]}' > "$devices_json"; }
@@ -25,19 +39,41 @@ expect_state() { actual=$(jq -r '.devices[0].status' "$devices_json"); [ "$actua
 for qwrt_online_enable in 0 1; do
   for tplink_enable in 0 1; do
     for test_native in 0 1; do
-      for test_tplink in online offline unknown '' unmanaged pending; do
-        case="$qwrt_online_enable/$tplink_enable/$test_native/$test_tplink"
+      for test_tplink in online offline unknown '' unmanaged pending absent absent_stale; do
+       for test_reachable in 0 1; do
+        case="$qwrt_online_enable/$tplink_enable/$test_native/$test_tplink/$test_reachable"
         reset_device
         down 192.0.2.1
         down 192.0.2.1
         expected=online
-        if { [ "$tplink_enable" = 1 ] && [ "$test_tplink" = offline ]; } || { [ "$test_native" = 1 ] && { [ "$tplink_enable" = 0 ] || [ "$test_tplink" = unmanaged ]; }; }; then expected=offline; fi
+        # 'offline' (explicit disconnect event) is instant; 'absent'
+        # (vanished, no event) must NEVER offline (printer sleep).
+        if { [ "$tplink_enable" = 1 ] && [ "$test_reachable" = 0 ] && [ "$test_tplink" = offline ]; } || { [ "$test_native" = 1 ] && { [ "$tplink_enable" = 0 ] || { [ "$test_tplink" = unmanaged ] || [ "$test_tplink" = absent_stale ]; }; }; }; then expected=offline; fi
         expect_state "$expected"
+       done
       done
     done
   done
 done
-echo 'PASS: 48 native/legacy/auxiliary state combinations'
+echo 'PASS: 128 native/legacy/auxiliary/reachable state combinations'
+# Absent (vanished, NO disconnect event): never offline, however long,
+# and no ping / neighbour check on this path (Jarod 2026-12-28: log has
+# no disconnect -> do not report). Returning to the table produces no
+# connection push either (status stayed online, up() early-returns).
+tplink_enable=1; qwrt_online_enable=1; test_tplink=absent; test_reachable=0
+ping() { echo 'FAIL: ping used on absent path'; exit 1; }
+ip() { echo 'FAIL: neighbour check used on absent path'; exit 1; }
+tplink_neigh_reachable() { echo 'FAIL: neighbour check used on absent path'; exit 1; }
+reset_device
+down 192.0.2.1
+expect_state online
+jq -e '.devices[0] | has("qwrt_offline_since") | not' "$devices_json" >/dev/null || { echo 'FAIL absent stamped a pending marker'; exit 1; }
+# Still absent far beyond any old timeout, with a stale marker: online
+jq --argjson since "$(($(date +%s) - 86400))" '.devices[0].qwrt_offline_since = $since | .devices[0].qwrt_offline_retries = 99' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+down 192.0.2.1
+expect_state online
+jq -e '.devices[0] | has("qwrt_offline_since") | not' "$devices_json" >/dev/null || { echo 'FAIL absent did not clear stale marker'; exit 1; }
+echo 'PASS: absent never offlines, no ping/neighbour/timeout (printer sleep)'
 reset_device
 tplink_enable=1; test_tplink=online
 jq '.devices[0].name="unknown"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
@@ -56,6 +92,7 @@ echo 'PASS: auxiliary presence clears pending offline counters'
 # An already-offline wireless client recovered before notification preparation.
 sed -n '/^down_send() {/,/^}/p' "$source_file" >> "$testdir/functions.sh"
 . "$testdir/functions.sh"
+tplink_reachable() { [ "$test_reachable" = 1 ]; }
 blackwhitelist() { return 0; }
 clear_offline_devices() { :; }
 current_device() { echo 'FAIL: unexpected offline notification'; exit 1; }
@@ -68,14 +105,66 @@ expect_state online
 [ "$offline_push_pending" = 0 ] && [ -z "$content" ] || exit 1
 echo 'PASS: recovered wireless client is cancelled before notification content'
 
-# Local ARP/active probes cannot resurrect an offline TP-LINK client in up().
+# TP-LINK offline blocks up() only while the device does not answer;
+# a reachable device (missed online event / wired move) may come online.
 sed -n '/^up() {/,/^}/p' "$source_file" >> "$testdir/functions.sh"
 . "$testdir/functions.sh"
+tplink_reachable() { [ "$test_reachable" = 1 ]; }
 getping() { echo 'FAIL: local probe used for TP-LINK offline/pending' >&2; exit 1; }
+test_reachable=0
 for test_tplink in offline pending; do
     reset_device
     jq '.devices[0].status="offline"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
     up 192.0.2.1
     expect_state offline
 done
-echo 'PASS: stale local presence cannot undo a TP-LINK offline decision'
+test_tplink=pending; test_reachable=1
+reset_device
+jq '.devices[0].status="offline"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+up 192.0.2.1
+expect_state offline
+echo 'PASS: unreachable/pending TP-LINK client cannot resurrect in up()'
+# offline + reachable: up() proceeds to the native probe (getping stubbed
+# to report online); device returns to online list.
+getping() { return 0; }
+check_http_access() { echo ''; }
+blackwhitelist() { return 1; }
+notification_online=''
+test_tplink=offline; test_reachable=1; up_timeout=0
+reset_device
+jq '.devices[0].status="offline"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+up 192.0.2.1
+expect_state online
+echo 'PASS: reachable TP-LINK-offline client can come back online in up()'
+# down_send cancels when the device answers again before notification.
+test_tplink=offline; test_reachable=1; notification_offline=1
+reset_device
+jq '.devices[0].status="offline"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+content=''
+down_send
+expect_state online
+[ "$offline_push_pending" = 0 ] && [ -z "$content" ] || exit 1
+echo 'PASS: reachable client cancelled in down_send before notification'
+
+# down_send: an absent device in the offline list (legacy entry) is
+# cancelled unconditionally -- no ping, no neighbour check, no push.
+tplink_neigh_reachable() { echo 'FAIL: neighbour check used for absent down_send'; exit 1; }
+ping() { echo 'FAIL: ping used for absent down_send'; exit 1; }
+test_tplink=absent; test_reachable=0; notification_offline=1
+reset_device
+jq '.devices[0].status="offline"' "$devices_json" > "$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+content=''
+down_send
+expect_state online
+[ "$offline_push_pending" = 0 ] && [ -z "$content" ] || exit 1
+echo 'PASS: absent cancelled in down_send without ping/neighbour check'
+# Back in the table after absent: status was online all along, so up()
+# early-returns and no "new device connected" push is generated.
+getping() { echo 'FAIL: probe used for already-online return'; exit 1; }
+test_tplink=online
+reset_device
+content=''
+up 192.0.2.1
+expect_state online
+[ -z "$content" ] || exit 1
+echo 'PASS: return from absent generates no connection push'

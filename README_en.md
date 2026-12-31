@@ -10,7 +10,7 @@
 
 **luci-app-wechatpush** is an OpenWrt LuCI plugin for network monitoring and notifications. This repository is a maintained fork of [tty228/luci-app-wechatpush](https://github.com/tty228/luci-app-wechatpush). It retains the upstream notification and monitoring functions while adding QWRT-native traffic and online detection, IP geolocation lookup, batched device-event notifications, and compatibility fixes.
 
-Current package version: **3.6.20-15**
+Current package version: **3.6.20-16**
 
 ## Features
 
@@ -89,7 +89,7 @@ The package architecture is `all`. OpenWrt's package manager resolves the requir
 To install a package built by this repository's GitHub Actions, download the matching artifact and run, for example:
 
 ```sh
-opkg install ./luci-app-wechatpush_3.6.20-r15_all.ipk
+opkg install ./luci-app-wechatpush_3.6.20-r16_all.ipk
 ```
 
 Starting with r14, CI includes the revision in both IPK and APK package versions (for example `3.6.20-r14`) and verifies the actual IPK metadata and core assets. This prevents older LuCI SDKs from silently ignoring PKG_RELEASE and skipping an apparent same-version upgrade. Install the matching language package; custom configuration, aliases and image paths are preserved.

@@ -2215,7 +2215,13 @@ up() {
 	jq -e --arg ip "$ip" '.devices[] | select(.ip == $ip and .status == "online") | .ip' "$devices_json" >/dev/null && return # 如果当前 IP 为在线，退出
 	local mac=$(getmac "$ip")
 	if [ "$tplink_enable" = "1" ]; then
-		case "$(tplink_mac_state "$mac")" in offline|pending) return 1 ;; esac
+		case "$(tplink_mac_state "$mac")" in
+			pending) return 1 ;;
+			# TP says offline but the device demonstrably answers
+			# (reconnected with the online event missed, or moved to
+			# wired with the same MAC): do not block the online push.
+			offline) tplink_reachable "$ip" "$mac" || return 1 ;;
+		esac
 	fi
 	getping "$ip" "$mac" "$up_timeout" "1" "up"
 	local ping_online=$?
@@ -2298,11 +2304,44 @@ tplink_mac_state() {
 	lua /usr/share/wechatpush/tplink.lua ready "$1" 2>/dev/null
 }
 
+# Neighbour-table proof of presence, no traffic sent: a REACHABLE entry
+# with matching MAC means the device answered ARP/ND recently. Only
+# used as the first step of the explicit-offline veto below; the
+# 'absent' path does no reachability checking at all.
+tplink_neigh_reachable() {
+	local ip="$1" mac="$2" neigh
+	[ -n "$ip" ] && [ -n "$mac" ] && [ "$mac" != "unknown" ] || return 1
+	neigh=$(ip neigh show "$ip" 2>/dev/null | head -n 1)
+	case "$neigh" in
+		*REACHABLE*) printf '%s' "$neigh" | grep -qi -- "$mac" ;;
+		*) return 1 ;;
+	esac
+}
+
+# Reachability veto for explicit TP offline judgements: a disconnect
+# event can outlive the departure (device reconnected with its online
+# event missed by the log window, roamed with only the disconnect
+# captured, or moved to wired keeping the same MAC). If the device
+# still answers at its IP with the same MAC, it is online regardless
+# of the TP view. Neighbour proof first; otherwise one 1-second ping
+# decides (true departures pay at most that second).
+tplink_reachable() {
+	tplink_neigh_reachable "$1" "$2" && return 0
+	[ -n "$1" ] && [ -n "$2" ] && [ "$2" != "unknown" ] || return 1
+	ping -c 1 -W 1 "$1" >/dev/null 2>&1
+}
+
 tplink_hold_offline() {
 	local ip="$1" mac="$2"
 	[ "$tplink_enable" = "1" ] || return 1
 	local auxiliary_state="${3:-$(tplink_mac_state "$mac")}"
 	[ "$auxiliary_state" = "unmanaged" ] && return 1
+	# 'absent_stale' (long absent, no observed transition, or TP
+	# collection down >5 min) falls back to native probing.
+	# 'absent' (vanished, no disconnect event) holds online below:
+	# only a TP log disconnect event may offline a wireless device
+	# (Jarod 2026-12-28: log has no disconnect -> do not report).
+	[ "$auxiliary_state" = "absent_stale" ] && return 1
 	# 辅助检测仅阻止离线：只有明确、未过期的 TP-LINK offline 才进入原有流程。
 	# 不向原有上线扫描注入设备，不改变黑白名单、超时、重试或通知处理。
 	if [ "$tplink_enable" = "1" ] && [ "$auxiliary_state" != "offline" ]; then
@@ -2319,15 +2358,39 @@ down() {
 	local ip="$1"
 	[ -z "$ip" ] && return 1
 	local mac=$(getmac "$ip")
-	# TP-LINK wireless clients use their own 30-second disconnect window.
-	# Wired/unmanaged clients retain the original detector and timeouts.
+	# TP-LINK wireless clients: offline ONLY on an explicit TP log
+	# disconnect event. Vanishing from the table without an event
+	# never offlines (no ping, no neighbour check, no timeout).
+	# Wired/unmanaged clients retain the original detector.
 	if [ "$tplink_enable" = "1" ]; then
 		local wireless_state=$(tplink_mac_state "$mac")
-		if [ "$wireless_state" != "unmanaged" ]; then
+		if [ "$wireless_state" != "unmanaged" ] && [ "$wireless_state" != "absent_stale" ]; then
 			if [ "$wireless_state" = "offline" ]; then
-				silent_run LockFile lock
-				jq --arg ip "$ip" '.devices |= map(if .ip == $ip then .status = "offline" | del(.qwrt_offline_since, .qwrt_offline_retries) else . end)' "$devices_json" >"$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
-				silent_run LockFile unlock
+				# Explicit disconnect event: offline immediately, no
+				# ping wait (instant notification is the point).
+				if tplink_reachable "$ip" "$mac"; then
+					# Still answers: stale event / wired move, not a departure.
+					silent_run LockFile lock
+					jq --arg ip "$ip" '.devices |= map(if .ip == $ip then .status = "online" | del(.qwrt_offline_since, .qwrt_offline_retries) else . end)' "$devices_json" >"$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+					silent_run LockFile unlock
+				else
+					silent_run LockFile lock
+					jq --arg ip "$ip" '.devices |= map(if .ip == $ip then .status = "offline" | del(.qwrt_offline_since, .qwrt_offline_retries) else . end)' "$devices_json" >"$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+					silent_run LockFile unlock
+				fi
+			elif [ "$wireless_state" = "absent" ]; then
+				# Vanished from the association table with NO disconnect
+				# event in the TP log: do not report offline, ever
+				# (Jarod 2026-12-28: "log has no disconnect -> do not
+				# report"). Sleeping devices vanish silently (printer:
+				# ~5 min per sleep cycle, 32 false pushes on 2026-12-28).
+				# No ping, no neighbour check, no timeout judgement;
+				# stay online, clear any pending marker. Returning to
+				# the table then produces no "new device connected"
+				# push either, since it never went offline. Accepted
+				# cost: a quiet departure whose event fell out of the
+				# 300-line log window may go unreported.
+				tplink_hold_offline "$ip" "$mac" "$wireless_state"
 			else
 				tplink_hold_offline "$ip" "$mac" "$wireless_state"
 				if [ "$wireless_state" = "online" ] && [ "${refresh_client_names:-1}" = "1" ]; then
@@ -3664,6 +3727,22 @@ down_send() {
 		local mac=$(getmac "$ip")
 		# Recheck the latest shared snapshot before creating this offline event.
 		tplink_hold_offline "$ip" "$mac" && continue
+		# 'absent' (vanished, no disconnect event) must never produce
+		# an offline push: cancel unconditionally, no ping/neighbour
+		# check. Explicit 'offline' keeps the reachability veto for
+		# a device that came back before notification.
+		if [ "$tplink_enable" = "1" ]; then
+			case "$(tplink_mac_state "$mac")" in
+				offline|absent)
+					if [ "$(tplink_mac_state "$mac")" = "absent" ] || tplink_reachable "$ip" "$mac"; then
+						silent_run LockFile lock
+						jq --arg ip "$ip" '.devices |= map(if .ip == $ip then .status = "online" | del(.qwrt_offline_since, .qwrt_offline_retries) else . end)' "$devices_json" >"$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+						silent_run LockFile unlock
+						continue
+					fi
+					;;
+			esac
+		fi
 		blackwhitelist "$mac"
 		local ip_blackwhite=$?
 		[ -z "$notification_offline" ] && continue

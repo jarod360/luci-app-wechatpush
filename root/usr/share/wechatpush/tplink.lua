@@ -22,7 +22,7 @@ if uci:get('wechatpush', 'config', 'tplink_enable') ~= '1' then
     return
 end
 local old = json.parse(fs.readfile(cache) or '')
-local interval = type(old) == 'table' and old.state == 'authentication_failed' and 60 or 10
+local interval = type(old) == 'table' and old.state == 'authentication_failed' and 60 or 2
 if type(old) == 'table' and type(old.updated_at) == 'number' and
     os.time() >= old.updated_at and os.time() - old.updated_at < interval and
     (old.state ~= 'connected' or old.offline_24h ~= nil and old.wireless ~= nil) then return end
@@ -36,7 +36,7 @@ local valid = host:match('^%d+%.%d+%.%d+%.%d+$')
 for part in host:gmatch('%d+') do if tonumber(part) > 255 then valid = false end end
 local ssh_key = uci:get('wechatpush', 'config', 'tplink_ssh_key') or ''
 if not valid or username == '' or (password == '' and ssh_key == '') then
-    publish({state='configuration_error', wireless=type(old)=='table' and old.wireless or nil, clients={}})
+    publish({state='configuration_error', wireless=type(old)=='table' and old.wireless or nil, clients={}, seen_at=type(old)=='table' and old.seen_at or {}, last_connected_at=type(old)=='table' and (old.last_connected_at or (old.state=='connected' and old.updated_at)) or nil})
     return
 end
 
@@ -51,7 +51,7 @@ end
 
 local private = '/tmp/wechatpush-tplink-' .. nixio.getpid()
 if not fs.mkdir(private, '700') then
-    publish({state='request_failed', wireless=type(old)=='table' and old.wireless or nil, clients={}})
+    publish({state='request_failed', wireless=type(old)=='table' and old.wireless or nil, clients={}, seen_at=type(old)=='table' and old.seen_at or {}, last_connected_at=type(old)=='table' and (old.last_connected_at or (old.state=='connected' and old.updated_at)) or nil})
     fs.rmdir(lock)
     return
 end
@@ -64,7 +64,7 @@ local function fail(state)
     publish({state=state, wireless=type(old)=='table' and old.wireless or nil,
         clients=type(old)=='table' and old.clients or {},
         offline_since=type(old)=='table' and old.offline_since or {},
-        station_events=type(old)=='table' and old.station_events or {},
+        station_events=type(old)=='table' and old.station_events or {}, absent_since=type(old)=='table' and old.absent_since or {}, seen_at=type(old)=='table' and old.seen_at or {}, last_connected_at=type(old)=='table' and (old.last_connected_at or (old.state=='connected' and old.updated_at)) or nil,
         log_checked_at=type(old)=='table' and old.log_checked_at or nil})
     fs.rmdir(private); fs.rmdir(lock)
 end
@@ -75,7 +75,7 @@ os.execute('chmod 700 ' .. quote(private .. '/askpass'))
 local auth = (ssh_key ~= '' and fs.stat(ssh_key)) and ('-i ' .. quote(ssh_key) .. ' -o IdentitiesOnly=yes') or
     '-o PreferredAuthentications=password -o PubkeyAuthentication=no'
 local remote = 'echo __WSTA_BEGIN__; cat /tmp/wsta_get; echo __WLOG_BEGIN__; ' ..
-    'logger_read -m wstation 2>/dev/null | head -n 100; echo __WEND__'
+    'logger_read -m wstation 2>/dev/null | head -n 300; echo __WEND__; exit'
 -- TP dropbear exits without a tty: allocate one and feed the command
 -- after login. Markers delimit data from tty echo/banner noise.
 local command = 'TPLINK_SSH_PASSWORD=' .. quote(password) ..
@@ -88,7 +88,7 @@ local command = 'TPLINK_SSH_PASSWORD=' .. quote(password) ..
     quote(username .. '@' .. host) ..
     ' > ' .. quote(private .. '/ssh_out') .. ' 2>/dev/null'
 -- Delay input so the remote shell is ready; use a feeder subshell.
-command = '(sleep 2; printf %s\\n ' .. quote(remote) .. '; sleep 10; echo exit) | ' .. command
+command = '(sleep 1; printf %s\\n ' .. quote(remote) .. '; sleep 4; echo exit) | ' .. command
 local status = os.execute(command)
 local out = fs.readfile(private .. '/ssh_out') or ''
 -- logger_read is slow; one retry if no log lines made it back.
@@ -115,7 +115,7 @@ if not ok then
     publish({state=state, wireless=type(old)=='table' and old.wireless or nil,
         clients=type(old)=='table' and old.clients or {},
         offline_since=type(old)=='table' and old.offline_since or {},
-        station_events=type(old)=='table' and old.station_events or {},
+        station_events=type(old)=='table' and old.station_events or {}, absent_since=type(old)=='table' and old.absent_since or {}, seen_at=type(old)=='table' and old.seen_at or {}, last_connected_at=type(old)=='table' and (old.last_connected_at or (old.state=='connected' and old.updated_at)) or nil,
         log_checked_at=type(old)=='table' and old.log_checked_at or nil})
 else
     result.updated_at = os.time()
