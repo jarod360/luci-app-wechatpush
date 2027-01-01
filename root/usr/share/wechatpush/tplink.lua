@@ -116,7 +116,7 @@ local command = 'TPLINK_SSH_PASSWORD=' .. quote(password) ..
     quote(username .. '@' .. host) ..
     ' > ' .. quote(private .. '/ssh_out') .. ' 2>/dev/null'
 -- Delay input so the remote shell is ready; use a feeder subshell.
-command = '(sleep 1; printf %s\\n ' .. quote(remote) .. '; sleep 4; echo exit) | ' .. command
+command = "(sleep 1; printf '%s\\n' " .. quote(remote) .. '; sleep 4; echo exit) | ' .. command
 local status = os.execute(command)
 local out = fs.readfile(private .. '/ssh_out') or ''
 -- logger_read is slow; one retry if no log lines made it back.
