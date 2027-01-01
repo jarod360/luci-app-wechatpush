@@ -19,7 +19,7 @@ getinterface() { echo 'br-lan'; }
 silent_run() { :; }
 tplink_mac_state() { printf '%s' "$test_tplink"; }
 # Real tplink_reachable: REACHABLE/DELAY neighbour with matching MAC is
-# proof, then passive conntrack, otherwise two 1-second pings decide.
+# proof, otherwise two 1-second pings decide; residual conntrack must not veto.
 ip() { printf '%s' "$test_neigh"; }
 ping() { printf '%s' "$*" > "$testdir/ping_args"; return "$test_ping"; }
 test_neigh='192.0.2.1 dev br-lan lladdr AA:BB:CC:DD:EE:FF REACHABLE'; test_ping=1
@@ -39,8 +39,8 @@ tplink_conntrack_path="$ctfile" tplink_conntrack_active 192.0.2.5 && { echo 'FAI
 printf '%s\n' 'ipv4 2 tcp 6 431999 ESTABLISHED src=192.0.2.1 dst=192.0.2.2 sport=1 dport=2' > "$ctfile"
 test_neigh='192.0.2.1 dev br-lan FAILED'; test_ping=1
 rm -f "$testdir/ping_args"
-tplink_conntrack_path="$ctfile" tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff || { echo 'FAIL conntrack veto'; exit 1; }
-[ ! -f "$testdir/ping_args" ] || { echo 'FAIL ping used despite conntrack proof'; exit 1; }
+tplink_conntrack_path="$ctfile" tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff && { echo 'FAIL residual conntrack vetoed offline'; exit 1; }
+[ -f "$testdir/ping_args" ] || { echo 'FAIL ping not used after conntrack removal'; exit 1; }
 unset tplink_conntrack_path
 # Matching neighbour without a usable state, conntrack missing: ping fallback
 # uses two probes to tolerate Wi-Fi DTIM sleep jitter.
@@ -50,7 +50,7 @@ tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff || { echo 'FAIL ping veto'; exit 1;
 [ "$(cat "$testdir/ping_args")" = '-c 2 -W 1 192.0.2.1' ] || { echo 'FAIL ping arguments'; exit 1; }
 test_ping=1
 tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff && { echo 'FAIL dead device veto'; exit 1; }
-echo 'PASS: reachability veto (REACHABLE/DELAY neighbour / conntrack / 2-probe ping)'
+echo 'PASS: reachability veto (REACHABLE/DELAY neighbour / 2-probe ping, no conntrack veto)'
 tplink_reachable() { [ "$test_reachable" = 1 ]; }
 down_timeout=0
 timeout_retry_count=1

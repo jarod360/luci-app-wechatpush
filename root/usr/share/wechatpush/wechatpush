@@ -2339,13 +2339,14 @@ tplink_conntrack_active() {
 # event missed by the log window, roamed with only the disconnect
 # captured, or moved to wired keeping the same MAC). If the device
 # still answers at its IP with the same MAC, it is online regardless
-# of the TP view. Neighbour proof first, then a passive conntrack
-# check; otherwise two 1-second pings decide (a second probe tolerates
+# of the TP view. Neighbour proof first; otherwise two 1-second pings
+# decide (a second probe tolerates
+# Residual ESTABLISHED conntrack entries must not veto: they outlive
+# departure by minutes and held iQOO 15 online after TP offline.
 # Wi-Fi DTIM sleep jitter; true departures pay at most that time).
 tplink_reachable() {
 	tplink_neigh_reachable "$1" "$2" && return 0
 	[ -n "$1" ] && [ -n "$2" ] && [ "$2" != "unknown" ] || return 1
-	tplink_conntrack_active "$1" && return 0
 	ping -c 2 -W 1 "$1" >/dev/null 2>&1
 }
 
