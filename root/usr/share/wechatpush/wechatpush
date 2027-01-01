@@ -2319,21 +2319,6 @@ tplink_neigh_reachable() {
 	esac
 }
 
-# Passive proof of presence: a tracked flow with this IP in
-# ESTABLISHED/ASSURED state means the device is exchanging traffic, no
-# packets sent. Unreadable nf_conntrack simply skips the check.
-tplink_conntrack_active() {
-	local ip="$1" file="${tplink_conntrack_path:-/proc/net/nf_conntrack}"
-	[ -n "$ip" ] || return 1
-	[ -r "$file" ] || return 1
-	awk -v ip="$ip" '
-		index($0, "src=" ip " ") || index($0, "dst=" ip " ") {
-			if ($0 ~ /ASSURED|ESTABLISHED/) { found = 1; exit }
-		}
-		END { exit(found ? 0 : 1) }
-	' "$file" 2>/dev/null
-}
-
 # Reachability veto for explicit TP offline judgements: a disconnect
 # event can outlive the departure (device reconnected with its online
 # event missed by the log window, roamed with only the disconnect

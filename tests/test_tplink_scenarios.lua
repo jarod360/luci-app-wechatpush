@@ -127,7 +127,7 @@ assert(api.ready(dg, M, now+35, 0) == 'offline')
 -- 26. Stale offline event does not renew seen_at; online event does
 local prev_seen = {updated_at=now-7, wireless={[M]=true}, clients={}, seen_at={[M]=now-3600}}
 assert(collect({}, {line(M,'002',now-30)}, prev_seen).seen_at[M] == now-3600)
-assert(collect({}, {line(M,'001',now-30)}, prev_seen).seen_at[M] == now)
+assert(collect({}, {line(M,'001',now-30)}, prev_seen).seen_at[M] == now-30)
 -- 27. Small future clock skew (<=30s) accepted; larger rejected
 local dskew = collect({}, {line(M,'001',now+20)}, prev_online)
 assert(dskew.station_events[M] and dskew.station_events[M].state == 'online' and dskew.station_events[M].time == now+20)

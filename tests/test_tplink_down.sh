@@ -3,7 +3,7 @@
 source_file="${1:-root/usr/share/wechatpush/wechatpush}"
 testdir=$(mktemp -d) || exit 1
 trap 'rm -rf "$testdir"' EXIT
-sed -n '/^tplink_neigh_reachable() {/,/^}/p; /^tplink_conntrack_active() {/,/^}/p; /^tplink_reachable() {/,/^}/p; /^tplink_hold_offline() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
+sed -n '/^tplink_neigh_reachable() {/,/^}/p; /^tplink_reachable() {/,/^}/p; /^tplink_hold_offline() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
 . "$testdir/functions.sh"
 set -- "$testdir"
 lua() { :; }
@@ -28,20 +28,11 @@ test_neigh='192.0.2.1 dev br-lan lladdr aa:bb:cc:dd:ee:ff DELAY'
 tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff || { echo 'FAIL delay neighbour veto'; exit 1; }
 test_neigh='192.0.2.1 dev br-lan lladdr 11:22:33:44:55:66 REACHABLE'
 tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff && { echo 'FAIL wrong-MAC neighbour veto'; exit 1; }
-# Conntrack fixture: src/dst match with ESTABLISHED/ASSURED proves presence
-# without ping; prefix or non-established entries do not.
-ctfile="$testdir/nf_conntrack"
-printf '%s\n' 'ipv4 2 tcp 6 431999 ESTABLISHED src=192.0.2.1 dst=192.0.2.2 sport=1 dport=2 src=192.0.2.2 dst=192.0.2.1 sport=2 dport=1 [ASSURED] mark=0 use=1' > "$ctfile"
-tplink_conntrack_path="$ctfile" tplink_conntrack_active 192.0.2.1 || { echo 'FAIL conntrack src/dst match'; exit 1; }
-tplink_conntrack_path="$ctfile" tplink_conntrack_active 192.0.2.12 && { echo 'FAIL conntrack prefix mismatch'; exit 1; }
-printf '%s\n' 'ipv4 2 tcp 6 10 SYN_SENT src=192.0.2.5 dst=192.0.2.9 sport=1 dport=2' > "$ctfile"
-tplink_conntrack_path="$ctfile" tplink_conntrack_active 192.0.2.5 && { echo 'FAIL conntrack non-established counted'; exit 1; }
-printf '%s\n' 'ipv4 2 tcp 6 431999 ESTABLISHED src=192.0.2.1 dst=192.0.2.2 sport=1 dport=2' > "$ctfile"
+# Residual conntrack entries must not veto TP offline.
 test_neigh='192.0.2.1 dev br-lan FAILED'; test_ping=1
 rm -f "$testdir/ping_args"
-tplink_conntrack_path="$ctfile" tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff && { echo 'FAIL residual conntrack vetoed offline'; exit 1; }
+tplink_reachable 192.0.2.1 aa:bb:cc:dd:ee:ff && { echo 'FAIL residual conntrack vetoed offline'; exit 1; }
 [ -f "$testdir/ping_args" ] || { echo 'FAIL ping not used after conntrack removal'; exit 1; }
-unset tplink_conntrack_path
 # Matching neighbour without a usable state, conntrack missing: ping fallback
 # uses two probes to tolerate Wi-Fi DTIM sleep jitter.
 test_neigh='192.0.2.1 dev br-lan FAILED'; test_ping=0

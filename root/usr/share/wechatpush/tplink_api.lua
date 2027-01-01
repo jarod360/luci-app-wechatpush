@@ -212,7 +212,8 @@ function M.collect_ssh(wsta, log_lines, previous, now)
     -- Stamp absent_since only on an observed online -> vanished transition.
     -- Mass simultaneous vanishing (>=4 and >=half of previously online)
     -- looks like a collection/AP glitch, not departures: stamp nothing,
-    -- those devices stay absent_stale (native probing) for this round.
+    -- those devices are marked 'unknown' below (held online briefly
+    -- by the caller) for this round.
     local absent_since, transitions, prev_online = {}, 0, 0
     if type(previous) == 'table' and type(previous.clients) == 'table' then
         for mac, value in pairs(previous.clients) do
@@ -258,7 +259,9 @@ function M.collect_ssh(wsta, log_lines, previous, now)
     end
     if station_events then
         for mac, event in pairs(station_events) do
-            if type(event) == 'table' and event.state == 'online' then seen_at[mac] = now end
+            if type(event) == 'table' and event.state == 'online' and tonumber(event.time) then
+                seen_at[mac] = math.max(seen_at[mac] or 0, tonumber(event.time))
+            end
         end
     end
     for mac in pairs(wireless) do
