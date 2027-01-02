@@ -136,7 +136,7 @@ class TPLinkTests(unittest.TestCase):
             local d=api.collect_ssh({}, {line('002')}, prev, now)
             assert(d.seen_at[m]==now-3600) -- stale offline event did not renew
             local d2=api.collect_ssh({}, {line('001')}, prev, now)
-            assert(d2.seen_at[m]==now) -- online event renews
+            assert(d2.seen_at[m]==now-30) -- online event renews to event.time
             -- present wsta row overridden to offline by the event: final
             -- clients state is offline, so seen_at does not renew either
             local d3=api.collect_ssh({{mac=m}}, {line('002')}, prev, now)

@@ -3,7 +3,7 @@
 source_file="${1:-root/usr/share/wechatpush/wechatpush}"
 testdir=$(mktemp -d) || exit 1
 trap 'rm -rf "$testdir"' EXIT
-sed -n '/^tplink_neigh_reachable() {/,/^}/p; /^tplink_reachable() {/,/^}/p; /^tplink_hold_offline() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
+sed -n '/^tplink_neigh_reachable() {/,/^}/p; /^tplink_reachable() {/,/^}/p; /^tplink_hold_offline() {/,/^}/p; /^qwrt_arping_rescue() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
 . "$testdir/functions.sh"
 set -- "$testdir"
 lua() { :; }
@@ -194,3 +194,52 @@ expect_state online
 state_calls=$(wc -l < "$state_calls_file")
 [ "$state_calls" -eq 2 ] || { echo "FAIL down_send tplink_mac_state calls=$state_calls"; exit 1; }
 echo 'PASS: down_send caches TP state per offline device'
+# QWRT arping rescue: idle wired devices vanish from the ARP snapshot
+# when the neighbour entry expires; that alone must not offline them
+# (PVE-Win10, 2027-01-02). Real getping + rescue, stubbed snapshot/arping.
+sed -n '/^getping() {/,/^}/p' "$source_file" >> "$testdir/functions.sh"
+. "$testdir/functions.sh"
+run_with_tag() { "$@"; }
+arping() { printf '%s' "$*" > "$testdir/arping_args"; printf '%s' "$test_arping_out"; }
+qwrt_overview_mac_online() { return "$test_arp_snapshot"; }
+refresh_qwrt_overview_arp() { :; }
+qwrt_online_enable=1; test_arp_snapshot=1
+test_arping_out='Unicast reply from 192.0.2.1 [AA:BB:CC:DD:EE:FF]  1.234ms'
+rm -f "$testdir/arping_args"
+getping 192.0.2.1 aa:bb:cc:dd:ee:ff 10 2 || { echo 'FAIL arping rescue did not report online'; exit 1; }
+[ "$(cat "$testdir/arping_args")" = '-I br-lan -c 2 -f -w 1 192.0.2.1' ] || { echo 'FAIL arping arguments'; exit 1; }
+test_arping_out='Sent 2 probes (2 broadcast(s))'
+getping 192.0.2.1 aa:bb:cc:dd:ee:ff 10 2 && { echo 'FAIL silent arping reported online'; exit 1; }
+# Up-confirmation must not rescue: no arping on the up path.
+test_arping_out='Unicast reply from 192.0.2.1 [AA:BB:CC:DD:EE:FF]  1.234ms'
+rm -f "$testdir/arping_args"
+getping 192.0.2.1 aa:bb:cc:dd:ee:ff 0 1 up && { echo 'FAIL up path rescued by arping'; exit 1; }
+[ ! -f "$testdir/arping_args" ] || { echo 'FAIL arping used on up path'; exit 1; }
+# Snapshot hit needs no arping.
+test_arp_snapshot=0
+getping 192.0.2.1 aa:bb:cc:dd:ee:ff 10 2 || { echo 'FAIL snapshot online not reported'; exit 1; }
+[ ! -f "$testdir/arping_args" ] || { echo 'FAIL arping used despite snapshot hit'; exit 1; }
+# Invalid IPv4 never reaches arping.
+test_arp_snapshot=1
+qwrt_arping_rescue 999.1.1.1 && { echo 'FAIL invalid IPv4 rescued'; exit 1; }
+qwrt_arping_rescue '192.0.2.1;id' && { echo 'FAIL non-IPv4 rescued'; exit 1; }
+[ ! -f "$testdir/arping_args" ] || { echo 'FAIL arping used for invalid IPv4'; exit 1; }
+echo 'PASS: arping rescue probe (args, silent, up-path, snapshot hit, invalid IPv4)'
+# down() integration, unmanaged wired device: snapshot miss + arping
+# answer stays online with no pending marker; stale pending markers are
+# cleared by the rescue instead of direct-offlining; silence offlines.
+tplink_enable=1; only_timeout_push=0; down_timeout=10; timeout_retry_count=2
+tplink_mac_state() { printf 'unmanaged'; }
+reset_device
+down 192.0.2.1
+expect_state online
+jq -e '.devices[0] | has("qwrt_offline_since") | not' "$devices_json" >/dev/null || { echo 'FAIL rescued device stamped pending'; exit 1; }
+echo '{"devices":[{"ip":"192.0.2.1","mac":"aa:bb:cc:dd:ee:ff","name":"fixture","interface":"br-lan","status":"unknown","qwrt_offline_since":1,"qwrt_offline_retries":99}]}' > "$devices_json"
+down 192.0.2.1
+expect_state online
+jq -e '.devices[0] | has("qwrt_offline_since") | not' "$devices_json" >/dev/null || { echo 'FAIL rescue did not clear pending markers'; exit 1; }
+test_arping_out='Sent 2 probes (2 broadcast(s))'
+echo '{"devices":[{"ip":"192.0.2.1","mac":"aa:bb:cc:dd:ee:ff","name":"fixture","interface":"br-lan","status":"unknown","qwrt_offline_since":1,"qwrt_offline_retries":99}]}' > "$devices_json"
+down 192.0.2.1
+expect_state offline
+echo 'PASS: arping rescue in down() (online, markers cleared, silence offlines)'

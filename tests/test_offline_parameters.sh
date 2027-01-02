@@ -2,7 +2,7 @@
 source_file="${1:-root/usr/share/wechatpush/wechatpush}"
 testdir=$(mktemp -d) || exit 1
 trap 'rm -f "$testdir/functions.sh" "$testdir/devices.json" "$testdir/devices.tmp"; rmdir "$testdir"' EXIT
-sed -n '/^tplink_hold_offline() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
+sed -n '/^tplink_hold_offline() {/,/^}/p; /^qwrt_arping_rescue() {/,/^}/p; /^down() {/,/^}/p' "$source_file" > "$testdir/functions.sh"
 . "$testdir/functions.sh"
 dir="$testdir"; devices_json="$dir/devices.json"; tmp_devices_json="$dir/devices.tmp"
 silent_run() { :; }

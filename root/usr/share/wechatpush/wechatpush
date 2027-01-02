@@ -1254,6 +1254,18 @@ qwrt_overview_mac_online() {
 	' "$cache"
 }
 
+qwrt_arping_rescue() {
+	local ip="$1" octet
+	local -a octets
+	[[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+	IFS='.' read -r -a octets <<<"$ip"
+	for octet in "${octets[@]}"; do
+		[ "$octet" -le 255 ] 2>/dev/null || return 1
+	done
+	command -v arping >/dev/null 2>&1 || return 1
+	run_with_tag arping -I br-lan -c 2 -f -w 1 "$ip" 2>/dev/null | grep -q "ms"
+}
+
 # ping
 getping() {
 	local ip="$1"
@@ -1269,8 +1281,9 @@ getping() {
 			sleep "$timeout"
 			refresh_qwrt_overview_arp
 		fi
-		qwrt_overview_mac_online "$mac"
-		return $?
+		qwrt_overview_mac_online "$mac" && return 0
+		[ "$check_mode" != "up" ] && qwrt_arping_rescue "$ip" && return 0
+		return 1
 	fi
 
 
@@ -2448,6 +2461,12 @@ down() {
 			local pending_elapsed_check=$(($(date +%s) - pending_since_check))
 			if [ "$pending_count_check" -ge "$tmp_retry_count" ]; then
 				if [ "$pending_elapsed_check" -ge "$tmp_timeout" ]; then
+					if qwrt_arping_rescue "$ip"; then
+						silent_run LockFile lock
+						jq --arg ip "$ip" '.devices |= map(if .ip == $ip then .status = "online" | del(.qwrt_offline_since, .qwrt_offline_retries) else . end)' "$devices_json" >"$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
+						silent_run LockFile unlock
+						return 0
+					fi
 					silent_run LockFile lock
 					jq --arg ip "$ip" '.devices |= map(if .ip == $ip then .status = "offline" | del(.qwrt_offline_since, .qwrt_offline_retries) else . end)' "$devices_json" >"$tmp_devices_json" && mv "$tmp_devices_json" "$devices_json"
 					silent_run LockFile unlock
